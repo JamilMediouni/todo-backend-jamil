@@ -1,0 +1,13 @@
+fastapi==0.115.8
+psycopg2==2.9.10
+SQLAlchemy==2.0.38
+alembic==1.14.1
+pydantic[email, timezone]==2.10.6
+pydantic-settings==2.8.0
+python-jose==3.4.0
+requests==2.32.3
+uvicorn==0.34.0
+passlib==1.7.4
+bcrypt==4.0.1
+PyJWT==2.10.1
+python-multipart==0.0.20
