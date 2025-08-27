@@ -1,76 +1,102 @@
-# This is a basic workflow to help you get started with Actions
+name: CI Pipeline
 
-name: Build docker image
-
-# Controls when the action will run. Triggers the workflow on push or pull request
-# events but only for the master branch
 on:
-  # Trigger the workflow on push or pull request,
-  # but only for the master branch
-  push:
-    branches:
-      - develop
-    tags:
-      - "v*.*.*"
+  workflow_dispatch:
   pull_request:
     branches:
-      - master
-      - develop
+      - 'main'
 
 env:
   DOCKER_REGISTRY: "docker.io"
-  DOCKER_IMAGE_NAME: "docker.io/todo_backend"
+  DOCKER_IMAGE_NAME: "douanlapat/todo-backend"
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  # This workflow contains a single job called "build"
-  build:
-    # The type of runner that the job will run on
+  build-docker-image:
     runs-on: ubuntu-latest
-
-    # Steps represent a sequence of tasks that will be executed as part of the job
+    outputs:
+      image-tag: ${{ steps.meta.outputs.tags }} 
     steps:
-      - uses: actions/checkout@v3
+      - name: Checkout code
+        uses: actions/checkout@v4
+
       - name: Docker meta
         id: meta
-        uses: docker/metadata-action@v4
+        uses: docker/metadata-action@v5
         with:
-          # list of Docker images to use as base name for tags
           images: ${{ env.DOCKER_IMAGE_NAME }}
-          # generate Docker tags based on the following events/attributes
           tags: |
-            type=ref,event=branch
-            type=ref,event=pr
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}.{{minor}}.{{patch}}
-            type=sha
+            type=raw,value=${{ github.sha }}
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v2
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v2
-      - uses: actions-ecosystem/action-regex-match@v2
-        id: regex-match
-        with:
-          text: ${{ github.ref_name }}
-          regex: '^v[0-9]+.[0-9]+.[0-9]+$'
-      - name: Login to Docker Registry
+
+      - name: Login to DockerHub
         uses: docker/login-action@v2
-        if: ${{ steps.regex-match.outputs.match != '' }}
         with:
-          registry: ${{ env.DOCKER_REGISTRY }}
-          username: ${{ secrets.DOCKER_REGISTRY_USERNAME }}
-          password: ${{ secrets.DOCKER_REGISTRY_TOKEN }}
-      - name: Build docker image
+          registry: ${{env.DOCKER_REGISTRY}}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push Docker image
         uses: docker/build-push-action@v4
         with:
           context: .
-          file: ./docker/Dockerfile
-          push: ${{ steps.regex-match.outputs.match != '' }}
+          file: Dockerfile
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            MODE="$MODE"
-            DB_CONNECTION="${{ secrets.DB_CONNECTION }}"
-        env:
-          MODE: ${{ steps.regex-match.outputs.match != '' && 'PROD' ||  'Test'  }}
+
+      - name: Save data to file
+        run: |
+          echo "image-tag=${{ steps.meta.outputs.tags }}" > output.txt
+
+      - name: Upload file as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: output-file
+          path: output.txt
+
+  update-gitops-repo-image-tag:
+    runs-on: ubuntu-latest
+    needs: build-docker-image
+    steps:
+      - name: Install yq
+        run: |
+          sudo apt-get update
+          wget https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -O /usr/bin/yq && chmod +x /usr/bin/yq
+          echo "Print yq version"
+          yq --version
+
+      - name: Checkout to gitops remote repository 
+        run: |
+          git clone https://${{ secrets.INFRA_REPO_USERNAME }}:${{ secrets.INFRA_REPO_TOKEN }}@${{ secrets.INFRA_REPO_URL }}
+          git config user.name "github-runner-backend"
+
+      - name: Download artifact from job1
+        uses: actions/download-artifact@v4
+        with:
+          name: output-file
+
+      - name: Read image tag file
+        run: |
+          IMAGE_TAG=$(grep 'image-tag' output.txt | cut -d '=' -f2)
+          echo "Image tag is $IMAGE_TAG"
+          echo "IMAGE_TAG=$IMAGE_TAG" >> $GITHUB_ENV
+
+      - name: Update helm dev values environment with new image tag
+        run: |
+          cd app-helm/environments/development-values.yaml 
+          echo "image tag: $IMAGE_TAG"
+          yq -i ".backend.image.tag = \"$IMAGE_TAG\"" development-values.yaml
+
+      - name: Commit and push changes
+        run: |
+          cd app-helm/environments/development-values.yaml
+          git add .
+          git commit -m "chore: Update todo-backend image tag to $IMAGE_TAG"
+          git push
+
+          
